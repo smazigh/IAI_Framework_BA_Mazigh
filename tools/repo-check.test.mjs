@@ -263,7 +263,7 @@ test("a password may start with a symbol, a selector or path is not one", () => 
   const pass = glue("pass", "word");
   assert.equal(findSecrets(`${pass} = "${glue("!Pa", "ss-9x7Q")}"`).length, 1);
   assert.equal(findSecrets(`${pass} = "${glue("$ec", "ret-9x7Q!")}"`).length, 1);
-  for (const text of [`${pass} = "#${pass}-field"`, `${pass} = "$DB_PASS1"`, `token = "/api/v1/token"`, `token = "../token.js"`, `${pass} = "{0}-{1}-{2}"`])
+  for (const text of [`"jsonweb${glue("to", "ken")}": "^9.0.2"`, `"pbkdf2-${pass}": ">=1.2.1-beta.3"`, `${pass} = "#${pass}-field"`, `${pass} = "$DB_PASS1"`, `token = "/api/v1/token"`, `token = "../token.js"`, `${pass} = "{0}-{1}-{2}"`])
     assert.deepEqual(findSecrets(text), [], text);
 });
 

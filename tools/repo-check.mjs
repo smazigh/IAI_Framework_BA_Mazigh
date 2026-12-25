@@ -181,8 +181,10 @@ export function ibanIsValid(raw) {
   return rest === 1;
 }
 
-// Calls, sentences, variables, selectors, paths and addresses stand next to such names all the time.
+// Calls, sentences, variables, selectors, paths, addresses and package versions stand next to such names all the time.
+const VERSION = /^[\^~<>=v ]*\d+(?:\.(?:\d+|x|\*)){1,3}(?:[-+][\w.]+)?$/;
 const looksLikeCode = v =>
+  VERSION.test(v) ||
   /[()\s;]|^[<{[%]|^\$\{?\w+\}?$|^[#.@][A-Za-z][\w-]*$|^\.{0,2}\/|^(?:this|self|process|window|document|req|res|config|env|os)\.|^https?:\/\//.test(v);
 
 // Tells whether two findings are the same value without keeping the value. The
