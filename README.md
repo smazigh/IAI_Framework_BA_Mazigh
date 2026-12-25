@@ -16,6 +16,9 @@ product, and it is no longer developed.
 - **Resource view**: click a chart to see the last 5, 15 or 30 days of one
   resource.
 
+A week view was started (`src/components/Weekly.vue`) but is not connected to any
+page.
+
 ## Run it
 
 You need Node.js 22.12 or newer.
