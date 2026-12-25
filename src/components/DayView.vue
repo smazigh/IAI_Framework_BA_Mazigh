@@ -1,5 +1,9 @@
 <template >
-  <div>
+  <div v-if="!hasData" class="card-panel">
+    <p>There is no data for this day.</p>
+    <router-link to="/" class="btn waves-effect waves-light">Start page</router-link>
+  </div>
+  <div v-else>
     <div class="card  darken-5">
       <div class="row card-action flex">
         <div class="col l4 m4 s4">
@@ -178,7 +182,6 @@ export default {
     return {
       currentDataIndex: 0,
       testPass: undefined,
-      structuredDays: this.$store.getters.getStructuredData,
       idArray: [],
       powerArray: [],
       final: [],
@@ -246,12 +249,21 @@ export default {
   },
   created() {
     if (this.fromRoute) {
-      this.currentDataIndexComp = this.$route.params.dayToShow;
+      this.currentDataIndexComp = Number(this.$route.params.dayToShow);
     } else {
       this.currentDataIndexComp = 0;
     }
   },
   computed: {
+    structuredDays() {
+      return this.$store.getters.getStructuredData;
+    },
+    hasData() {
+      return Boolean(
+        this.structuredDays[this.currentDataIndex] &&
+          this.$store.getters.getHourlyUsage[this.currentDataIndex]
+      );
+    },
     currentDataIndexComp: {
       get: function() {
         return this.currentDataIndex;

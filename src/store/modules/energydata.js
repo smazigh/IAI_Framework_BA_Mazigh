@@ -1,9 +1,13 @@
 import axios from "axios";
+import { samplePlan, sampleResources } from "../../sample-data.js";
+
+// Addresses of your own data, set in .env.local. Without them the app shows
+// made-up sample data.
+const planUrl = import.meta.env?.VITE_PLAN_URL;
+const resourceUrl = import.meta.env?.VITE_RESOURCE_URL;
 
 const state = {
-  //set the API urls here 
-  apiUrl: "https://api.myjson.com/bins/osnm1",  
-  resourceUrl: "https://api.myjson.com/bins/17pw4k",
+  usesSampleData: !planUrl,
   apiData: {},
   apiResourceData: [],
   resourceData: [],
@@ -26,10 +30,10 @@ const getters = {
 };
 const actions = {
   async fetchApiData({ commit }) {
-    const response = await axios.get(state.apiUrl);
-    const responseResource = await axios.get(state.resourceUrl);
-    commit("setApiData", response.data);
-    commit("setResourceData",responseResource.data.data);
+    const plan = planUrl ? (await axios.get(planUrl)).data : samplePlan();
+    const resources = planUrl ? (await axios.get(resourceUrl)).data : sampleResources();
+    commit("setApiData", plan);
+    commit("setResourceData", resources.data);
     var dataStructured = [];
     var localResourceStructured = [];
     for (let index = 0; index < state.apiData.data.length; index++) {
@@ -134,7 +138,7 @@ const actions = {
       gaugeUsageData.push(dataForGaugeAndPieChart);
 
       initial = ["Day"];
-      for (let i = idArray.length - 1; i >= 0; i--) {
+      for (let i = 0; i < idArray.length; i++) {
         initial.push("# " + idArray[i]);
       }
       colorfulDailyUsagePerSource.push(initial);

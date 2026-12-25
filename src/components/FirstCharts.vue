@@ -109,9 +109,14 @@ export default {
       renderComponent: true,
         chartEvents: {
        select: () => {          
-          const table = this.$refs.gChart.chartObject;
-          const selection = table.getSelection(); 
-          this.selectedResource = selection[0].column - 1;
+          const selection = this.$refs.gChart.chartObject.getSelection()[0];
+          if (!selection) return; // a second click on the same spot clears the selection
+          // The share of the day has one row per resource, all other charts one column.
+          const byRow = this.chartData[0][0] === "Label";
+          const picked = byRow ? selection.row : selection.column;
+          if (picked === null || picked === undefined) return;
+          const name = byRow ? this.chartData[picked + 1][0] : this.chartData[0][picked];
+          this.selectedResource = Number(name.replace(/\D/g, "")); // "# 3" or "#3"
           this.showModal = true;
                    
           

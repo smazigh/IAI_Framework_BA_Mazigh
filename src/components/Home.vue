@@ -30,6 +30,7 @@
           
         </div>
         <div class="card-action">
+           <p class="white-text" v-if="$store.state.EnergyData.usesSampleData">The numbers shown are made-up sample data.</p>
            <div class="row">
             <router-link class="btn left" v-bind:class="{disabled:!isLoaded()}" to="/Daily">Start</router-link>
             <button id="loadBtn" class="btn right" v-on:click="move" v-bind:class="{disabled:isLoaded()}" >Load Data</button> 

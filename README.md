@@ -24,29 +24,26 @@ You need Node.js 22.12 or newer.
 npm ci
 npm run serve     # development server
 npm run build     # production files in dist/
-npm test          # tests of the checking tool below
+npm test          # tests of the data formatting and of the tool below
 ```
 
-## State of the project
+On the start page press "Load Data", then "Start". The button only plays a
+progress bar; the data is loaded as soon as the app opens.
 
-- **There is no data in the repository.** The app read two JSON files from a
-  paste service that has since closed. Until you supply your own (below), the
-  start page opens but the day and month views stay empty.
-- **The code is from 2019, the build is not.** In December 2026 the build tool
-  was changed from Vue CLI 3 to Vite, unused packages were removed and the rest
-  were updated. The app's own logic was left as it was.
-- **Vue 2 reached end of life on 31 December 2023.** One known low-severity hole
-  in Vue 2 itself ([GHSA-5j4c-8p2g-v4jx](https://github.com/advisories/GHSA-5j4c-8p2g-v4jx))
-  has no free fix. Treat this as a project to read and run locally, not as
-  something to put on a public server.
-- The charts, the icons and one stylesheet are loaded from Google and W3Schools
-  when the page opens, so it needs an internet connection.
+## The data
 
-## Data format
+The app shows **made-up sample data** for November 2019. The data used in the
+thesis is not in this repository; the paste service that held it no longer
+answers.
 
-Set `apiUrl` and `resourceUrl` in `src/store/modules/energydata.js`.
+To show your own data, write both addresses into a file named `.env.local`:
 
-`apiUrl` returns one entry per day. `month` counts from 0 (9 is October) and
+```
+VITE_PLAN_URL=https://example.org/plan.json
+VITE_RESOURCE_URL=https://example.org/resources.json
+```
+
+The plan has one entry per day. `month` counts from 0 (9 is October) and
 `powerGeneration` holds 24 hourly values:
 
 ```json
@@ -54,13 +51,28 @@ Set `apiUrl` and `resourceUrl` in `src/store/modules/energydata.js`.
   "resourcePlan": [ { "resourceID": 0, "powerGeneration": [0, 0] } ] } ] }
 ```
 
-`resourceUrl` returns one entry per resource, in the order of `resourceID`:
+The resources have one entry each, in the order of `resourceID`, starting at 0:
 
 ```json
 { "data": [ { "resourceID": 0, "dates": ["1/10"], "powerGeneration": [12.5] } ] }
 ```
 
-The arrays above are shortened.
+The arrays above are shortened. The days must follow each other without a gap.
+
+## State of the project
+
+- **The code is from 2019, the build is not.** In December 2026 the build tool
+  was changed from Vue CLI 3 to Vite, unused packages were removed and the rest
+  were updated.
+- **Four old bugs were fixed at the same time:** the month charts gave the
+  resources each other's names, a day opened by link stayed blank, an unknown
+  day stayed blank, and a click on a pie chart failed.
+- **Vue 2 reached end of life on 31 December 2023.** One known low-severity hole
+  in Vue 2 itself ([GHSA-5j4c-8p2g-v4jx](https://github.com/advisories/GHSA-5j4c-8p2g-v4jx))
+  has no free fix. Treat this as a project to read and run locally, not as
+  something to put on a public server.
+- The charts, fonts, icons and one stylesheet are loaded from Google and
+  W3Schools when the page opens, so it needs an internet connection.
 
 ## A tool for checking old repositories
 
@@ -76,7 +88,8 @@ node tools/repo-check.mjs --help
 ```
 
 It finds known key formats and values with telling names. It cannot judge names
-of people, picture rights or who owns the text, so read those by eye.
+of people, picture rights or who owns the text, so read those by eye. It reads
+git history only, not issues, wikis, releases or build logs.
 
 ## Rights
 

@@ -83,13 +83,9 @@ export default {
     ...mapGetters(["getStructuredData"]),
     ...mapState(["dataStructured"])
   },
-  created() {
-    this.fetchApiData();
-    var context = this;
-
-    setTimeout(function() {
-      context.formatDataR();
-    }, 3500);
+  async created() {
+    await this.fetchApiData();
+    this.formatDataR();
   }
 };
 </script>

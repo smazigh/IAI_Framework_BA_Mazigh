@@ -18,7 +18,7 @@
         <vc-calendar
           class="container"
           :attributes="attributes"
-          :from-date="new Date(2019, 10, 1)"
+          :from-date="firstDay"
           transition="fade"
           navVisibility="hover"
           is-expanded
@@ -89,8 +89,6 @@ export default {
   },
   data() {
     return {
-      structuredDays: this.$store.getters.getStructuredData,
-
       apiData: this.mainApiData,
       attributes: [
         {
@@ -99,7 +97,14 @@ export default {
       ]
     };
   },
-  mounted() {},
+  computed: {
+    structuredDays() {
+      return this.$store.getters.getStructuredData;
+    },
+    firstDay() {
+      return this.structuredDays.length ? this.structuredDays[0].id : new Date();
+    }
+  },
   methods: {
     getIndexFromDate(day) {
       var dateToLookFor = new Date(day.year, day.month - 1, day.day);
@@ -126,6 +131,7 @@ export default {
     },
 
     checkIfDateInRange: function(day) {
+      if (!this.structuredDays.length) return false;
       var dataRangeLength = this.structuredDays.length - 1;
 
       var startRange = new Date(

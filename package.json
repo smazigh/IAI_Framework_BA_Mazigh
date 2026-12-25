@@ -11,7 +11,7 @@
     "serve": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test \"tools/*.test.mjs\""
+    "test": "node --test \"tools/*.test.mjs\" \"src/**/*.test.js\""
   },
   "dependencies": {
     "@materializecss/materialize": "^1.2.2",
