@@ -52,15 +52,6 @@
         </vc-calendar>
       </div>
     </div>
-
-    <!--  
-    <FirstCharts
-      v-bind:array1="getHourlyUsageForColorLines(0)"
-      type="ColumnChart"
-      title="TestForMonths"
-      titleChart="Seifoun ta7foun"
-    />
-    -->
   </div>
 </template>
 

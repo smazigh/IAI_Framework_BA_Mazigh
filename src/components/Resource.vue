@@ -140,7 +140,6 @@ methods : {
     
   , adjustResource: function (value){
       this.resourceID = value;
-      console.log(this.resourceID);
       this.prepareData(this.timeP,this.resourceID);
     }, 
      adjustTimeP: function(value) {

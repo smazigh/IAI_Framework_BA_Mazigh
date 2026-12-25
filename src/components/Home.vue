@@ -51,7 +51,6 @@
     
     
 
-   <!-- <v-select label="time period" :options="['Hello', 'Darkness']"></v-select> -->
   </div>
 </template>
 <script>
