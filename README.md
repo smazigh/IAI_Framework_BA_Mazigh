@@ -2,7 +2,7 @@
 
 A Vue 2 single-page app that shows how the energy resources of a smart grid are
 scheduled: how much each resource produces per hour, per day and over a month.
-It was written between September and October 2019 for a bachelor's thesis at the
+It was written in September and October 2019 for a bachelor's thesis at the
 Karlsruhe Institute of Technology (KIT), Institute for Automation and Applied
 Informatics (IAI). It is a finished student project, not an official KIT
 product, and it is no longer developed.
@@ -16,15 +16,30 @@ product, and it is no longer developed.
 - **Resource view**: click a chart to see the last 5, 15 or 30 days of one
   resource.
 
+## Run it
+
+You need Node.js 22.12 or newer.
+
+```
+npm ci
+npm run serve     # development server
+npm run build     # production files in dist/
+```
+
 ## State of the project
 
-- **It does not build on a current Node.js as it was left in 2019.** Checked on
-  25 December 2026 with Node 22: `npm ci` works, `npm run build` stops with
-  `ERR_OSSL_EVP_UNSUPPORTED`, because webpack 4 expects an older OpenSSL.
 - **There is no data in the repository.** The app read two JSON files from a
-  paste service that has since closed, so you have to supply your own (below).
-- Vue 2 reached end of life on 31 December 2023. Do not put this app on a public
-  server as it is.
+  paste service that has since closed. Until you supply your own (below), the
+  start page opens but the day and month views stay empty.
+- **The code is from 2019, the build is not.** In December 2026 the build tool
+  was changed from Vue CLI 3 to Vite, unused packages were removed and the rest
+  were updated. The app's own logic was left as it was.
+- **Vue 2 reached end of life on 31 December 2023.** One known low-severity hole
+  in Vue 2 itself ([GHSA-5j4c-8p2g-v4jx](https://github.com/advisories/GHSA-5j4c-8p2g-v4jx))
+  has no free fix. Treat this as a project to read and run locally, not as
+  something to put on a public server.
+- The charts, the icons and one stylesheet are loaded from Google and W3Schools
+  when the page opens, so it needs an internet connection.
 
 ## Data format
 
@@ -49,5 +64,5 @@ The arrays above are shortened.
 ## Rights
 
 There is no licence yet, so the code may be read but not reused. The KIT logo
-and the background picture belong to others and are not covered by any licence
-that may be added later.
+and the background picture belong to others and would not be covered by a
+licence added later.

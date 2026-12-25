@@ -59,7 +59,7 @@
 
 <script>
 import { GChart } from "vue-google-charts";
-import Resource from "./Resource";
+import Resource from "./Resource.vue";
 
 export default {
   name: "Chart",
