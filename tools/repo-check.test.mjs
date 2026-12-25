@@ -13,7 +13,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   addressOf, checkAll, checkRepo, details, findPersonal, findSecrets, HEAD, hintFor, historyBlobs, ibanIsValid,
-  licenceOf, main, markdown, npmAudit, parseArgs, pictureMetadata, readBlobs, readmeState, rowFor, stackOf, table, tryBuilds
+  licenceOf, main, markdownWriter, npmAudit, parseArgs, pictureMetadata, readBlobs, readmeState, rowFor, stackOf, tableWriter, tryBuilds
 } from "./repo-check.mjs";
 
 const root = mkdtempSync(path.join(tmpdir(), "repo-check-test-"));
@@ -59,7 +59,10 @@ function makeRepo() {
   return { dir, git, write, commit };
 }
 const check = (dir, more) => checkRepo(dir, { audit: false, ...more });
-const everything = results => [table(results.map(rowFor)), markdown(results.map(rowFor)), details(results), JSON.stringify(results)].join("\n");
+const written = (writer, rows) => [writer.head(), ...rows.map(writer.row)].join("\n");
+const everything = results => [
+  written(tableWriter(), results.map(rowFor)), written(markdownWriter(), results.map(rowFor)), details(results), JSON.stringify(results)
+].join("\n");
 
 // ---------------------------------------------------------------- the history
 
@@ -489,6 +492,20 @@ test("several repos in one run: a clone address, an empty one and a missing one"
   assert.equal(results.map(rowFor).every(row => row.length === HEAD.length), true);
 });
 
+test("each row is printed as soon as its repository is done", () => {
+  const [a, b] = [makeRepo(), makeRepo()];
+  a.commit("one");
+  b.commit("two");
+  const seen = [];
+  const names = [path.basename(a.dir), path.basename(b.dir)];
+  main([a.dir, b.dir, "--no-audit", "--format", "markdown", "--brief"], s => seen.push(s));
+  assert.equal(seen.length, 3, "head and two rows, one by one");
+  assert.ok(seen[1].startsWith(`| ${names[0]} |`) && seen[2].startsWith(`| ${names[1]} |`));
+  const json = [];
+  main([a.dir, b.dir, "--no-audit", "--format", "json"], s => json.push(s));
+  assert.equal(JSON.parse(json.join("")).length, 2);
+});
+
 test("exit codes: 0 fine, 1 key found with --strict, 2 wrong use, 3 a repo could not be checked", () => {
   const r = makeRepo();
   r.write("k.txt", fake.aws);
@@ -510,8 +527,8 @@ test("the program also runs when it is started through a link", () => {
 
 test("the table keeps its width and markdown keeps its columns", () => {
   const rows = [["a-very-long-repository-name-without-spaces", "x | y", "none found", "a b c ".repeat(20), "0", "builds", "fine", "2020-01-01; keep"]];
-  for (const width of [80, 150, 220]) assert.ok(table(rows, width).split("\n").every(l => l.length <= Math.max(width, 169)), `width ${width}`);
-  const lines = markdown(rows).split("\n");
+  for (const width of [80, 150, 220]) assert.ok(written(tableWriter(width), rows).split("\n").every(l => l.length <= Math.max(width, 169)), `width ${width}`);
+  const lines = written(markdownWriter(), rows).split("\n");
   assert.equal(lines.length, 3);
   assert.ok(lines.every(l => l.replace(/\\\|/g, "").split("|").length === HEAD.length + 2));
 });

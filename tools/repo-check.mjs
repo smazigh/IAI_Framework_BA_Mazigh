@@ -595,12 +595,13 @@ export function rowFor(r) {
 
 export const HEAD = ["Repo", "What it is", "Keys", "Personal data", "Known holes", "Build", "First look", "Last work; hint"];
 
-export function markdown(rows) {
-  const cell = c => String(c).replace(/\|/g, "\\|").replace(/\n/g, " ");
-  return [HEAD, HEAD.map(() => "---"), ...rows].map(r => `| ${r.map(cell).join(" | ")} |`).join("\n");
+/** Writes a table piece by piece: the head first, then every row as soon as it is known. */
+export function markdownWriter() {
+  const line = r => `| ${r.map(c => String(c).replace(/\|/g, "\\|").replace(/\n/g, " ")).join(" | ")} |`;
+  return { head: () => `${line(HEAD)}\n${line(HEAD.map(() => "---"))}`, row: line };
 }
 
-export function table(rows, width = 150) {
+export function tableWriter(width = 150) {
   const max = [16, 14, 12, 24, 20, 12, 30, 20];
   const scale = Math.max(1, (width - 3 * (max.length - 1)) / max.reduce((a, b) => a + b));
   const cols = max.map(m => Math.floor(m * scale));
@@ -624,7 +625,7 @@ export function table(rows, width = 150) {
       cells.map((c, i) => (c[k] || "").padEnd(cols[i])).join(" | ").trimEnd()).join("\n");
   };
   const rule = cols.map(c => "-".repeat(c)).join("-+-");
-  return [print(HEAD), rule, ...rows.map(r => print(r) + "\n" + rule)].join("\n");
+  return { head: () => `${print(HEAD)}\n${rule}`, row: r => `${print(r)}\n${rule}` };
 }
 
 /** The places behind the counts, so that each one can be looked up. */
@@ -693,8 +694,9 @@ export function addressOf(repo) {
   return null;
 }
 
-export function checkAll(repos, options = {}) {
-  return repos.map(repo => {
+/** Checks one repository after the other and hands over each result at once. */
+export function checkAll(repos, options = {}, onResult = () => {}) {
+  const check = repo => {
     let temp;
     try {
       if (existsSync(repo)) return checkRepo(repo, options);
@@ -712,6 +714,11 @@ export function checkAll(repos, options = {}) {
     } finally {
       if (temp) rmSync(temp, { recursive: true, force: true });
     }
+  };
+  return repos.map(repo => {
+    const result = check(repo);
+    onResult(result);
+    return result;
   });
 }
 
@@ -727,13 +734,11 @@ export function main(argv, print = s => process.stdout.write(s + "\n")) {
     print(HELP);
     return o.help ? 0 : 2;
   }
-  const results = checkAll(o.repos, { audit: o.audit, build: o.build });
-  if (o.format === "json") print(JSON.stringify(results, null, 2));
-  else {
-    const rows = results.map(rowFor);
-    print(o.format === "markdown" ? markdown(rows) : table(rows, process.stdout.columns || 150));
-    if (!o.brief) print("\n" + details(results));
-  }
+  const writer = o.format === "json" ? null : o.format === "markdown" ? markdownWriter() : tableWriter(process.stdout.columns || 150);
+  if (writer) print(writer.head());
+  const results = checkAll(o.repos, { audit: o.audit, build: o.build }, r => writer && print(writer.row(rowFor(r))));
+  if (!writer) print(JSON.stringify(results, null, 2));
+  else if (!o.brief) print("\n" + details(results));
   if (results.some(r => r.error || (o.strict && r.cutOff))) return 3;
   return o.strict && results.some(r => r.secrets?.some(s => s.sure)) ? 1 : 0;
 }
