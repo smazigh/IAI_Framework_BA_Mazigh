@@ -71,7 +71,41 @@ test("a key that was deleted later is still found, with file, line and first com
   r.commit("clean up");
   const [hit, ...rest] = check(r.dir).secrets.filter(s => s.sure);
   assert.equal(rest.length, 0);
-  assert.deepEqual({ ...hit }, { file: "config.js", commit: first, today: false, kind: "AWS access key", line: 3, sure: true });
+  assert.deepEqual({ ...hit }, { file: "config.js", commit: first, today: false, kind: "AWS access key", line: 3, sure: true, versions: 1 });
+});
+
+test("a key counts once however many versions hold it, two keys count twice", () => {
+  const r = makeRepo();
+  const other = glue("AK", "IA", "Z2YX3WV4UT5SR6QP");
+  const host = glue("10.", "1.2.3");
+  for (let i = 0; i < 4; i++) {
+    r.write("k.txt", `${fake.aws}\nserver ${host}\n${"more\n".repeat(i)}`);
+    r.commit(`version ${i}`);
+  }
+  r.write("k.txt", `${other}\n`);
+  r.commit("another");
+  const result = check(r.dir);
+  assert.deepEqual(result.secrets.map(s => [s.versions, s.today]), [[4, false], [1, true]]);
+  assert.match(rowFor(result).join("|"), /\|2 keys or passwords\|.*private network address \(1\)/);
+  assert.match(details([result]), /and 3 later versions, only in the history/);
+  assert.ok(!JSON.stringify(result).includes("mark"), "the comparison mark stays inside");
+});
+
+test("pull requests of others are searched for keys but are not the owner's work", () => {
+  const r = makeRepo();
+  r.commit("mine", { date: "2019-10-31T12:00:00Z" });
+  r.git(["switch", "-q", "-c", "theirs"]);
+  r.write("x.txt", fake.github);
+  const by = { GIT_AUTHOR_NAME: "Eve", GIT_AUTHOR_EMAIL: mail("eve", "elsewhere.com"), GIT_COMMITTER_NAME: "Eve", GIT_COMMITTER_EMAIL: mail("eve", "elsewhere.com") };
+  r.commit("theirs", { date: "2025-01-01T12:00:00Z", ...by });
+  r.git(["update-ref", "refs/pull/1/head", "HEAD"]);
+  r.git(["switch", "-q", "main"]);
+  r.git(["branch", "-q", "-D", "theirs"]);
+  const result = check(r.dir);
+  assert.deepEqual(result.secrets.map(s => s.kind), ["GitHub token"]);
+  assert.equal(result.lastWork, "2019-10-31");
+  assert.deepEqual(result.people.map(p => p.mail), [mail("a***", "gmail.com")]);
+  assert.deepEqual(result.commits, { all: 2, people: 1 });
 });
 
 test("no output format ever shows the value that was found", () => {

@@ -7,6 +7,7 @@
 // repository, file, commit, line and kind. It never tries a key out.
 
 import { spawnSync } from "node:child_process";
+import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -179,6 +180,26 @@ export function ibanIsValid(raw) {
 
 const looksLikeCode = v => /[()\s;]|^\W|^(?:this|self|process|window|document|req|res|config|env|os)\.|^https?:\/\//.test(v);
 
+// Tells whether two findings are the same value without keeping the value. The
+// key is new for every run, so a mark is worth nothing outside of it.
+const runKey = randomBytes(32);
+const markOf = value => createHmac("sha256", runKey).update(value).digest("hex").slice(0, 24);
+
+/** One entry per value and file, however many versions of the file hold it. */
+export function merge(findings) {
+  const seen = new Map();
+  for (const { mark, ...f } of findings) {
+    const key = [f.kind, f.file, mark].join("\0");
+    const first = seen.get(key);
+    if (!first) seen.set(key, { ...f, versions: 1 });
+    else {
+      first.versions++;
+      first.today ||= f.today;
+    }
+  }
+  return [...seen.values()];
+}
+
 /** Turns a position in a text into a line number without counting from the top each time. */
 function lineFinder(text) {
   let starts;
@@ -202,25 +223,26 @@ function lineFinder(text) {
 export function findSecrets(text, file = "") {
   const found = [];
   const lineOf = lineFinder(text);
-  const add = (kind, index, sure) => {
+  const add = (kind, index, sure, value) => {
     const line = lineOf(index);
-    if (!found.some(f => f.line === line && (f.sure || f.kind === kind))) found.push({ kind, line, sure });
+    if (!found.some(f => f.line === line && (f.sure || f.kind === kind))) found.push({ kind, line, sure, mark: markOf(value) });
   };
-  for (const [kind, rule] of SECRET_RULES) for (const m of text.matchAll(rule)) add(kind, m.index, true);
+  for (const [kind, rule] of SECRET_RULES)
+    for (const m of text.matchAll(rule)) add(kind, m.index, true, kind === "private key" ? text.slice(m.index, m.index + 400) : m[0]);
   if (LOCKFILE.test(file) || MINIFIED.test(file)) return found;
-  for (const m of text.matchAll(URL_LOGIN)) if (!PLACEHOLDER.test(m[1])) add("password inside a web address", m.index, true);
+  for (const m of text.matchAll(URL_LOGIN)) if (!PLACEHOLDER.test(m[1])) add("password inside a web address", m.index, true, m[0]);
   for (const m of text.matchAll(NAMED_VALUE)) {
     const value = m[3];
     if (PLACEHOLDER.test(value) || looksLikeCode(value)) continue;
     if (value.toLowerCase().replace(/[^a-z]/g, "") === m[1].toLowerCase().replace(/[^a-z]/g, "")) continue;
     if (!/\d/.test(value) && entropy(value) < 3.2) continue;
-    add(`value named "${m[1].slice(0, 40)}"`, m.index, false);
+    add(`value named "${m[1].slice(0, 40)}"`, m.index, false, value);
   }
   const others = [XML_VALUE, CONNECTION, AUTH_HEADER];
   if (SETTING_FILE.test(file)) others.push(SETTING_VALUE);
   if (!/\.(?:md|txt|rst|html?)$/i.test(file)) others.push(ENV_VALUE);
   for (const rule of others)
-    for (const m of text.matchAll(rule)) if (!PLACEHOLDER.test(m[2]) && !looksLikeCode(m[2])) add(`value named "${m[1].slice(0, 40)}"`, m.index, false);
+    for (const m of text.matchAll(rule)) if (!PLACEHOLDER.test(m[2]) && !looksLikeCode(m[2])) add(`value named "${m[1].slice(0, 40)}"`, m.index, false, m[2]);
   return found;
 }
 
@@ -229,14 +251,14 @@ export function findPersonal(text, file = "") {
   if (LOCKFILE.test(file) || MINIFIED.test(file) || LICENCE_FILE.test(file)) return [];
   const found = [];
   const lineOf = lineFinder(text);
-  const add = (kind, index, detail) => found.push({ kind, line: lineOf(index), detail });
+  const add = (kind, index, value, detail) => found.push({ kind, line: lineOf(index), detail, mark: markOf(value) });
   for (const [kind, rule] of PERSONAL_RULES)
     for (const m of text.matchAll(rule)) {
       if (kind === "private network address" && m[0].split(".").some(n => Number(n) > 255)) continue;
-      add(kind, m.index);
+      add(kind, m.index, m[0]);
     }
-  for (const m of text.matchAll(IBAN)) if (ibanIsValid(m[0])) add("bank account number (IBAN)", m.index);
-  for (const m of text.matchAll(EMAIL)) if (!MACHINE_MAIL.test(m[2])) add("e-mail address", m.index, maskMail(m[1], m[2]));
+  for (const m of text.matchAll(IBAN)) if (ibanIsValid(m[0])) add("bank account number (IBAN)", m.index, m[0]);
+  for (const m of text.matchAll(EMAIL)) if (!MACHINE_MAIL.test(m[2])) add("e-mail address", m.index, m[0].toLowerCase(), maskMail(m[1], m[2]));
   return found;
 }
 
@@ -442,6 +464,8 @@ export function checkRepo(folder, { name, audit = true, build = false, now = new
     if (isText(buf)) for (const f of findPersonal(text, file)) personal.push({ ...place, ...f });
   });
 
+  // Pull requests of other people are searched for keys, but they say nothing about the owner's work.
+  const own = new Set(git(repo, ["rev-list", "--exclude=refs/pull/*", "--all"]).split("\n"));
   const people = new Map();
   let lastWork = null;
   let byPeople = 0;
@@ -449,13 +473,13 @@ export function checkRepo(folder, { name, audit = true, build = false, now = new
   for (const entry of log) {
     const [id, date, an, ae, cn, ce, body] = entry.replace(/^\n/, "").split("\0");
     if (!body && body !== "") continue;
-    const bot = BOT.test(an) || BOT.test(ae);
+    const bot = !own.has(id) || BOT.test(an) || BOT.test(ae);
     if (!bot) byPeople++;
     if (!bot && (!lastWork || new Date(date) > new Date(lastWork))) lastWork = date;
     const helpers = [...body.matchAll(/^(?:Signed-off-by|Co-authored-by):\s*(.*?)\s*<([^>\s]+@[^>\s]+)>\s*$/gim)].map(m => [m[1], m[2]]);
     for (const [who, mail] of [[an, ae], [cn, ce], ...helpers]) {
       const [local, domain] = [mail.slice(0, mail.lastIndexOf("@")), mail.slice(mail.lastIndexOf("@") + 1)];
-      if (!local || BOT.test(who) || MACHINE_MAIL.test(domain)) continue;
+      if (!own.has(id) || !local || BOT.test(who) || MACHINE_MAIL.test(domain)) continue;
       const key = mail.toLowerCase();
       const p = people.get(key) || { mail: maskMail(local, domain), work: !FREE_MAIL.test(domain), commits: new Set() };
       p.commits.add(short(id));
@@ -497,8 +521,8 @@ export function checkRepo(folder, { name, audit = true, build = false, now = new
     versions: blobs.size,
     cutOff: ask(repo, "rev-parse", "--is-shallow-repository") === "true",
     notRead: notRead.map(b => [...b.paths][0]),
-    secrets,
-    personal,
+    secrets: merge(secrets),
+    personal: merge(personal),
     people: [...people.values()].map(p => ({ ...p, commits: [...p.commits] })),
     holes,
     noLock: folders.filter(f => !f.lock).map(f => f.dir),
@@ -609,7 +633,7 @@ export function details(results) {
   for (const r of results) {
     if (r.error || r.empty) continue;
     const lines = [];
-    const where = f => `${f.file}, line ${f.line}, commit ${f.commit}${f.today ? "" : ", only in the history"}`;
+    const where = f => `${f.file}, line ${f.line}, commit ${f.commit}${f.versions > 1 ? ` and ${plural(f.versions - 1, "later version")}` : ""}${f.today ? "" : ", only in the history"}`;
     for (const s of r.secrets) lines.push(`${s.sure ? "KEY" : "look"}  ${s.kind}: ${where(s)}`);
     for (const p of r.personal) lines.push(`data  ${p.kind}${p.detail ? ` ${p.detail}` : ""}: ${where(p)}`);
     for (const p of r.people) lines.push(`mail  ${p.mail} in ${plural(p.commits.length, "commit")}: ${p.commits.slice(0, 5).join(" ")}${p.commits.length > 5 ? " ..." : ""}`);
