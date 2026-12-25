@@ -244,10 +244,10 @@ test("named values are a hint, placeholders and program code are not", () => {
   const real = glue("k9$", "Lm2#vQ8x");
   assert.deepEqual(findSecrets(`dbPassword: "${real}"`).map(f => [f.kind, f.sure]), [['value named "dbPassword"', false]]);
   assert.equal(findSecrets(`export API_KEY=${run(24)}\n`, "run.sh").length, 1);
-  const [pass, key, secret] = [glue("pass", "word"), glue("api", "_key"), glue("sec", "ret")];
+  const [pass, key, secret, token] = [glue("pass", "word"), glue("api", "_key"), glue("sec", "ret"), glue("to", "ken")];
   for (const harmless of [
-    `${pass}: "changeme"`, `${key} = "your-api-key-here"`, 'token: "${TOKEN}"', `${secret} = "<paste it here>"`, `${pass}: "${pass}"`,
-    'token = "process.env.TOKEN"', `${key}: "xxxxxxxxxxxx"`, 'const token = getToken("session")', 'tokenUrl: "https://example.com/token"',
+    `${pass}: "changeme"`, `${key} = "your-api-key-here"`, `${token}: "$\{TOKEN}"`, `${secret} = "<paste it here>"`, `${pass}: "${pass}"`,
+    `${token} = "process.env.TOKEN"`, `${key}: "xxxxxxxxxxxx"`, `const ${token} = getToken("session")`, `${token}Url: "https://example.com/${token}"`,
     `${pass}: "example-${pass}-1"`, "key = value", `label.${pass} = "Your ${pass} please"`, `https://user:${pass}@example.com/`
   ]) assert.deepEqual(findSecrets(harmless), [], harmless);
 });
