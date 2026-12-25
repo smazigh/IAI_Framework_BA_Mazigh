@@ -24,6 +24,7 @@ You need Node.js 22.12 or newer.
 npm ci
 npm run serve     # development server
 npm run build     # production files in dist/
+npm test          # tests of the checking tool below
 ```
 
 ## State of the project
@@ -60,6 +61,22 @@ Set `apiUrl` and `resourceUrl` in `src/store/modules/energydata.js`.
 ```
 
 The arrays above are shortened.
+
+## A tool for checking old repositories
+
+`tools/repo-check.mjs` reads the whole history of any list of repositories and
+prints one table: keys and passwords, personal data, known holes in the
+packages, licence, first impression and last real work. It never prints or tries
+a key it finds. It needs only git and Node.js.
+
+```
+node tools/repo-check.mjs . ../another-clone owner/name
+node tools/repo-check.mjs --list repos.txt --format markdown
+node tools/repo-check.mjs --help
+```
+
+It finds known key formats and values with telling names. It cannot judge names
+of people, picture rights or who owns the text, so read those by eye.
 
 ## Rights
 
