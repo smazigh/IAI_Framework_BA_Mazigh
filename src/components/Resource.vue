@@ -256,5 +256,10 @@ created()  {
 </style>
 <style lang="scss" scoped>
 @import 'bootstrap/scss/bootstrap';
+
+// Bootstrap 4.6 turns links without an address blue, 4.3 did not.
+.card-action a {
+  color: inherit;
+}
 </style>
 
