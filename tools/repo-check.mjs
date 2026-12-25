@@ -7,7 +7,7 @@
 // repository, file, commit, line and kind. It never tries a key out.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,8 +28,17 @@ export function git(repo, args, { input, binary = false } = {}) {
   return r.stdout;
 }
 
-const hasCommits = repo =>
-  spawnSync("git", ["-C", repo, "rev-parse", "--verify", "-q", "HEAD"], { encoding: "utf8" }).status === 0;
+const ask = (repo, ...args) => {
+  const r = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+  return r.status === 0 ? r.stdout.trim() : null;
+};
+
+/** The top folder of the repository, also when a folder inside it was named. Null if there is none. */
+export function repoRoot(folder) {
+  const bare = ask(folder, "rev-parse", "--is-bare-repository");
+  if (bare === null) return null;
+  return bare === "true" ? ask(folder, "rev-parse", "--absolute-git-dir") : ask(folder, "rev-parse", "--show-toplevel");
+}
 
 /** Every file version ever committed on any ref: blob id -> first commit and all its paths. */
 export function historyBlobs(repo) {
@@ -119,6 +128,12 @@ const NAMED_VALUE =
   /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{0,40}(?:passwor[dt]|passwd|passwort|passphrase|pwd|secret|api[_-]?key|access[_-]?key|auth[_-]?key|private[_-]?key|token|credentials?))["']?\s{0,8}(?::=|=>|:|=)\s{0,8}(["'`])((?:(?!\2)[^\r\n\\]){6,200})\2/gi;
 const ENV_VALUE = /^\s*(?:export\s+)?([A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_?KEY)[A-Z0-9_]*)=([^\s"'`$<{][^\s]{5,200})\s*$/gm;
 const URL_LOGIN = /\b[a-z][a-z0-9+.-]{1,15}:\/\/[^\s/:@"'<>]{1,64}:([^\s/@"'<>]{3,128})@[^\s/"'<>]+/gi;
+const SETTING_FILE = /\.(?:ya?ml|properties|ini|cfg|conf|toml|env)$|(?:^|\/)\.env(?:\.[^/]+)?$|(?:^|\/)\.(?:npmrc|netrc|pgpass)$/i;
+const SECRET_NAME = "(?:passwor[dt]|passwd|passwort|passphrase|pwd|secret|api[_-]?key|access[_-]?key|auth[_-]?key|private[_-]?key|token|credentials?)";
+const SETTING_VALUE = new RegExp(`^[ \\t-]*([A-Za-z0-9_.-]{0,40}${SECRET_NAME})[ \\t]*[:=][ \\t]*([^\\s"'\`#$<{\\[|>!&*][^\\s#]{5,200})[ \\t]*(?:#.*)?$`, "gim");
+const XML_VALUE = new RegExp(`<([A-Za-z0-9_.:-]{0,40}${SECRET_NAME})>([^<\\s]{6,200})</`, "gi");
+const CONNECTION = /;\s{0,4}(password|pwd)\s{0,4}=\s{0,4}([^;"'\s]{6,128})/gi;
+const AUTH_HEADER = /\b(authorization)["']?\s{0,4}[:=]\s{0,4}["'`]?(?:basic|bearer)\s{1,4}([A-Za-z0-9+/=._~-]{16,})/gi;
 const PLACEHOLDER =
   /^(?:x+|\*+|\.+|-+|_+|0+|null|none|nil|undefined|true|false|string|text|password|passwort|secret|token|user(?:name)?|pass|changeme|change[_-]me|example.*|sample.*|dummy.*|fake.*|test.*|foo.*|bar.*|my[_-].*|your[_-]?.*|<.*>|\$\{.*\}|\{\{.*\}\}|%.*%|\[.*\]|.*\.\.\.)$/i;
 
@@ -201,8 +216,11 @@ export function findSecrets(text, file = "") {
     if (!/\d/.test(value) && entropy(value) < 3.2) continue;
     add(`value named "${m[1].slice(0, 40)}"`, m.index, false);
   }
-  if (!/\.(?:md|txt|rst|html?)$/i.test(file))
-    for (const m of text.matchAll(ENV_VALUE)) if (!PLACEHOLDER.test(m[2])) add(`value named "${m[1].slice(0, 40)}"`, m.index, false);
+  const others = [XML_VALUE, CONNECTION, AUTH_HEADER];
+  if (SETTING_FILE.test(file)) others.push(SETTING_VALUE);
+  if (!/\.(?:md|txt|rst|html?)$/i.test(file)) others.push(ENV_VALUE);
+  for (const rule of others)
+    for (const m of text.matchAll(rule)) if (!PLACEHOLDER.test(m[2]) && !looksLikeCode(m[2])) add(`value named "${m[1].slice(0, 40)}"`, m.index, false);
   return found;
 }
 
@@ -307,6 +325,12 @@ const STACKS = [
   ["react-native", "React Native"], ["react", "React"], ["express", "Express"]
 ];
 
+const LANGUAGES = [
+  [/\.py$/, "Python"], [/\.ipynb$/, "notebooks"], [/\.(?:ba|z)?sh$/, "shell scripts"], [/\.[cm]?tsx?$/, "TypeScript"], [/\.[cm]?jsx?$/, "JavaScript"],
+  [/\.java$/, "Java"], [/\.kt$/, "Kotlin"], [/\.swift$/, "Swift"], [/\.(?:c|cc|cpp|h|hpp)$/, "C or C++"], [/\.cs$/, "C#"], [/\.go$/, "Go"], [/\.rs$/, "Rust"],
+  [/\.rb$/, "Ruby"], [/\.php$/, "PHP"], [/\.tf$/, "Terraform"], [/\.html?$/, "web page"]
+];
+
 export function stackOf(files, read) {
   const found = new Set();
   for (const f of files.filter(f => /(?:^|\/)package\.json$/.test(f) && !BUILD_OUTPUT.test(f))) {
@@ -321,8 +345,9 @@ export function stackOf(files, read) {
   if (files.some(f => /(?:^|\/)go\.mod$/.test(f))) found.add("Go");
   if (files.some(f => /(?:^|\/)Cargo\.toml$/.test(f))) found.add("Rust");
   if (files.some(f => /(?:^|\/)(?:pom\.xml|build\.gradle(?:\.kts)?)$/.test(f))) found.add("Java");
-  if (!found.size && files.some(f => /\.html?$/.test(f))) found.add("web page");
-  return [...found].join(", ") || "no code";
+  if (!found.size)
+    for (const [ending, name] of LANGUAGES) if (files.some(f => ending.test(f) && !BUILD_OUTPUT.test(f))) found.add(name);
+  return [...found].join(", ") || (files.some(f => /\.(?:md|txt|rst|tex|adoc)$/i.test(f)) ? "text only" : "no code");
 }
 
 function npmFolders(files) {
@@ -360,7 +385,11 @@ export function tryBuilds(repo, folders, read, run = spawnSync) {
       const opt = { cwd, encoding: "utf8", timeout: 600000, maxBuffer: 256 * 1024 * 1024, env: { ...process.env, CI: "1" } };
       const install = run("npm", [lock ? "ci" : "install", "--no-audit", "--no-fund"], opt);
       if (install.status !== 0) return { folder, result: "install fails" };
-      return { folder, result: run("npm", ["run", "build"], opt).status === 0 ? "builds" : "build fails" };
+      const first = run("npm", ["run", "build"], opt);
+      if (first.status === 0) return { folder, result: "builds" };
+      if (!/ERR_OSSL_EVP_UNSUPPORTED/.test(`${first.stdout}${first.stderr}`)) return { folder, result: "build fails" };
+      const again = run("npm", ["run", "build"], { ...opt, env: { ...opt.env, NODE_OPTIONS: "--openssl-legacy-provider" } });
+      return { folder, result: again.status === 0 ? "builds only with the old OpenSSL switch" : "build fails" };
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -368,21 +397,31 @@ export function tryBuilds(repo, folders, read, run = spawnSync) {
 }
 
 /** Checks one local clone (normal or bare) and returns plain data. */
-export function checkRepo(repo, { name = path.basename(path.resolve(repo)), audit = true, build = false, now = new Date() } = {}) {
-  if (!hasCommits(repo)) return { name, empty: true };
-  const files = git(repo, ["ls-tree", "-r", "-z", "--name-only", "HEAD"]).split("\0").filter(Boolean);
+export function checkRepo(folder, { name, audit = true, build = false, now = new Date() } = {}) {
+  const repo = repoRoot(folder);
+  if (!repo) {
+    const why = spawnSync("git", ["-C", folder, "rev-parse"], { encoding: "utf8" }).stderr || "";
+    const error = /dubious ownership/.test(why) ? "git will not open it: it belongs to another user" : "not a git repository";
+    return { name: name || path.basename(path.resolve(folder)), error };
+  }
+  name ||= path.basename(repo).replace(/\.git$/, "") || path.basename(path.dirname(repo));
+  if (ask(repo, "rev-parse", "--verify", "-q", "HEAD") === null) {
+    const other = ask(repo, "for-each-ref", "--count=1", "--format=%(refname)");
+    return other ? { name, error: "its default branch has no commits, but other branches do" } : { name, empty: true };
+  }
+  // Ordinary files only: links to other repositories and symbolic links have no text of their own.
+  const today = new Map();
+  for (const l of git(repo, ["ls-tree", "-r", "-z", "HEAD"]).split("\0").filter(Boolean)) {
+    const tab = l.indexOf("\t");
+    if (l.startsWith("100")) today.set(l.slice(tab + 1), l.slice(0, tab).split(" ")[2]);
+  }
+  const files = [...today.keys()];
   const cache = new Map();
   const read = f => {
     if (!cache.has(f)) cache.set(f, git(repo, ["show", `HEAD:${f}`]));
     return cache.get(f);
   };
 
-  const today = new Map(
-    git(repo, ["ls-tree", "-r", "-z", "HEAD"]).split("\0").filter(Boolean).map(l => {
-      const [meta, file] = l.split("\t");
-      return [file, meta.split(" ")[2]];
-    })
-  );
   const namesToday = new Map();
   for (const [file, id] of today) namesToday.set(id, [...(namesToday.get(id) || []), file]);
 
@@ -413,7 +452,8 @@ export function checkRepo(repo, { name = path.basename(path.resolve(repo)), audi
     const bot = BOT.test(an) || BOT.test(ae);
     if (!bot) byPeople++;
     if (!bot && (!lastWork || new Date(date) > new Date(lastWork))) lastWork = date;
-    for (const [who, mail] of [[an, ae], [cn, ce]]) {
+    const helpers = [...body.matchAll(/^(?:Signed-off-by|Co-authored-by):\s*(.*?)\s*<([^>\s]+@[^>\s]+)>\s*$/gim)].map(m => [m[1], m[2]]);
+    for (const [who, mail] of [[an, ae], [cn, ce], ...helpers]) {
       const [local, domain] = [mail.slice(0, mail.lastIndexOf("@")), mail.slice(mail.lastIndexOf("@") + 1)];
       if (!local || BOT.test(who) || MACHINE_MAIL.test(domain)) continue;
       const key = mail.toLowerCase();
@@ -424,6 +464,11 @@ export function checkRepo(repo, { name = path.basename(path.resolve(repo)), audi
     for (const f of findSecrets(body)) secrets.push({ file: "(commit message)", commit: short(id), today: true, ...f });
     for (const f of findPersonal(body.replace(/^(?:Signed-off-by|Co-authored-by):.*$/gim, "")))
       personal.push({ file: "(commit message)", commit: short(id), today: true, ...f });
+  }
+
+  for (const entry of git(repo, ["for-each-ref", "--format=%(objecttype)%00%(objectname)%00%(contents)%01", "refs/tags"]).split("\x01")) {
+    const [type, id, text] = entry.replace(/^\n/, "").split("\0");
+    if (type === "tag") for (const f of findSecrets(text)) secrets.push({ file: "(tag message)", commit: short(id), today: true, ...f });
   }
 
   const folders = npmFolders(files);
@@ -437,13 +482,20 @@ export function checkRepo(repo, { name = path.basename(path.resolve(repo)), audi
   });
   const copies = files.filter(f => /\.(?:js|css)$/.test(f) && !BUILD_OUTPUT.test(f) && /^\s*\/\*!?[\s\S]{0,400}?\bv\d+\.\d+/.test(read(f).slice(0, 600)));
 
+  // What somebody wrote, without licences, lock files, settings and pictures.
+  const written = files
+    .filter(f => ![LOCKFILE, LICENCE_FILE, MINIFIED, PICTURE, BUILD_OUTPUT, /(?:^|\/)\.[^/]+$/].some(rule => rule.test(f)))
+    .reduce((sum, f) => sum + read(f).trim().length, 0);
+
   const result = {
     name,
+    written,
     what: stackOf(files, read),
     files: files.length,
     commits: { all: log.length - 1, people: byPeople },
     lastWork: lastWork && lastWork.slice(0, 10),
     versions: blobs.size,
+    cutOff: ask(repo, "rev-parse", "--is-shallow-repository") === "true",
     notRead: notRead.map(b => [...b.paths][0]),
     secrets,
     personal,
@@ -467,8 +519,9 @@ export function checkRepo(repo, { name = path.basename(path.resolve(repo)), audi
 /** A first guess from simple counts. A person decides. */
 export function hintFor(r, now = new Date()) {
   if (r.secrets.some(s => s.sure)) return "replace the key first, then clean up";
+  if (r.cutOff) return "get the full history first (git fetch --unshallow)";
   const years = r.lastWork ? (now - new Date(r.lastWork)) / 31557600000 : 99;
-  if (r.what === "no code" || r.files <= 3) return "delete: nothing in it";
+  if (r.written < 500) return "delete: almost nothing in it";
   if (r.readme !== "README written" && r.commits.people <= 10 && years > 2) return "delete or make private: looks abandoned";
   if (years > 2) return "archive, or polish and keep";
   return "keep";
@@ -484,7 +537,11 @@ export function rowFor(r) {
   if (r.empty) return [r.name, "empty repository", "", "", "", "", "", "delete: nothing in it"];
   const sure = r.secrets.filter(s => s.sure).length;
   const maybe = r.secrets.length - sure;
-  const keys = [sure && plural(sure, "key or password", "keys or passwords"), maybe && `${maybe} to look at`].filter(Boolean).join(", ") || "none found";
+  const keys = [
+    [sure && plural(sure, "key or password", "keys or passwords"), maybe && `${maybe} to look at`].filter(Boolean).join(", ") || "none found",
+    r.cutOff && "but the history is cut off",
+    r.notRead.length && `${plural(r.notRead.length, "file")} too large to read`
+  ].filter(Boolean).join("; ");
   const work = r.people.filter(p => p.work);
   const personal = [
     work.length && plural(work.length, "work or other address", "work or other addresses") + ` in ${plural(uniq(work.flatMap(p => p.commits)).length, "commit")}`,
@@ -578,7 +635,8 @@ const HELP = `Usage: node tools/repo-check.mjs [options] <repo> [<repo> ...]
   --no-audit        do not ask the npm registry about known holes
   --format <kind>   table (default), markdown or json
   --brief           print only the table, not the places behind it
-  --strict          end with exit code 1 when a key or password is found
+  --strict          end with exit code 1 when a key or password is found, and
+                    with 3 when the history is cut off (shallow clone)
   --help            show this text
 
 If a key turns up: replace it at the provider first, then remove it from the
@@ -652,8 +710,8 @@ export function main(argv, print = s => process.stdout.write(s + "\n")) {
     print(o.format === "markdown" ? markdown(rows) : table(rows, process.stdout.columns || 150));
     if (!o.brief) print("\n" + details(results));
   }
-  if (results.some(r => r.error)) return 3;
+  if (results.some(r => r.error || (o.strict && r.cutOff))) return 3;
   return o.strict && results.some(r => r.secrets?.some(s => s.sure)) ? 1 : 0;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) process.exitCode = main(process.argv.slice(2));
+if (process.argv[1] && existsSync(process.argv[1]) && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) process.exitCode = main(process.argv.slice(2));

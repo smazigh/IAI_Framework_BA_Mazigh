@@ -6,10 +6,11 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   addressOf, checkAll, checkRepo, details, findPersonal, findSecrets, HEAD, hintFor, historyBlobs, ibanIsValid,
   licenceOf, main, markdown, npmAudit, parseArgs, pictureMetadata, readBlobs, readmeState, rowFor, stackOf, table, tryBuilds
@@ -18,7 +19,8 @@ import {
 const root = mkdtempSync(path.join(tmpdir(), "repo-check-test-"));
 after(() => rmSync(root, { recursive: true, force: true }));
 
-const letters = "aB3dE5gH7jK9mN2pQ4rS6tU8vW1xY0zAbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
+// 67 different-looking characters in a fixed order, without writing them down in one piece
+const letters = Array.from({ length: 67 }, (_, i) => String.fromCharCode([65, 97, 48][i % 3] + ((i * 7) % (i % 3 === 2 ? 10 : 26)))).join("");
 const run = n => letters.repeat(Math.ceil(n / letters.length)).slice(0, n);
 const glue = (...parts) => parts.join("");
 const mail = (name, domain) => glue(name, "@", domain);
@@ -131,6 +133,65 @@ test("a file that is too large is reported as not read instead of passing silent
   assert.deepEqual(skipped.map(b => [...b.paths][0]), ["big.txt"]);
 });
 
+test("a shallow clone is called cut off and does not pass --strict", () => {
+  const r = makeRepo();
+  r.write("k.txt", fake.aws);
+  r.commit("key");
+  r.write("k.txt", "gone");
+  r.commit("clean");
+  const dir = path.join(root, "shallow");
+  execFileSync("git", ["clone", "-q", "--depth", "1", `file://${r.dir}`, dir], { stdio: "ignore" });
+  const result = check(dir);
+  assert.equal(result.secrets.length, 0);
+  assert.match(rowFor(result).join("|"), /none found; but the history is cut off/);
+  assert.match(result.hint, /full history first/);
+  assert.equal(main([dir, "--no-audit"], () => {}), 0);
+  assert.equal(main([dir, "--no-audit", "--strict"], () => {}), 3);
+});
+
+test("a folder that is no repository is never called empty", () => {
+  const dir = path.join(root, "plain");
+  mkdirSync(dir);
+  writeFileSync(path.join(dir, "thesis.txt"), "years of work");
+  assert.deepEqual(check(dir), { name: "plain", error: "not a git repository" });
+});
+
+test("a folder inside a repository stands for the whole repository", () => {
+  const r = makeRepo();
+  r.write("top.txt", fake.aws);
+  r.write("inner/x.txt", "x");
+  r.commit("both");
+  const result = check(path.join(r.dir, "inner"));
+  assert.equal(result.name, path.basename(r.dir));
+  assert.equal(result.secrets.length, 1);
+});
+
+test("links to other repositories and symbolic links do not stop the check", () => {
+  const r = makeRepo();
+  r.write("a.txt", "a");
+  r.commit("start");
+  symlinkSync("a.txt", path.join(r.dir, "link"));
+  r.git(["add", "link"]);
+  r.git(["update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},lib`]);
+  r.git(["commit", "-q", "-m", "links"]);
+  assert.equal(check(r.dir).files, 1);
+});
+
+test("a key in the message of a tag is found", () => {
+  const r = makeRepo();
+  r.commit("start");
+  r.git(["tag", "-a", "v1", "-m", `release ${fake.npm}`]);
+  assert.deepEqual(check(r.dir).secrets.map(s => [s.kind, s.file]), [["npm token", "(tag message)"]]);
+});
+
+test("a default branch without commits is not mistaken for an empty repository", () => {
+  const r = makeRepo();
+  r.commit("start");
+  r.git(["symbolic-ref", "HEAD", "refs/heads/other"]);
+  assert.match(check(r.dir).error, /other branches do/);
+  assert.equal(check(makeRepo().dir).empty, true);
+});
+
 // ------------------------------------------------------------------ the rules
 
 test("each key format is recognised on its own", () => {
@@ -145,11 +206,27 @@ test("named values are a hint, placeholders and program code are not", () => {
   const real = glue("k9$", "Lm2#vQ8x");
   assert.deepEqual(findSecrets(`dbPassword: "${real}"`).map(f => [f.kind, f.sure]), [['value named "dbPassword"', false]]);
   assert.equal(findSecrets(`export API_KEY=${run(24)}\n`, "run.sh").length, 1);
+  const [pass, key, secret] = [glue("pass", "word"), glue("api", "_key"), glue("sec", "ret")];
   for (const harmless of [
-    'password: "changeme"', 'apiKey = "your-api-key-here"', 'token: "${TOKEN}"', 'secret = "<paste it here>"', 'password: "password"',
-    'token = "process.env.TOKEN"', 'api_key: "xxxxxxxxxxxx"', 'const token = getToken("session")', 'tokenUrl: "https://example.com/token"',
-    'password: "example-password-1"', "key = value", 'label.password = "Your password please"', "https://user:password@example.com/"
+    `${pass}: "changeme"`, `${key} = "your-api-key-here"`, 'token: "${TOKEN}"', `${secret} = "<paste it here>"`, `${pass}: "${pass}"`,
+    'token = "process.env.TOKEN"', `${key}: "xxxxxxxxxxxx"`, 'const token = getToken("session")', 'tokenUrl: "https://example.com/token"',
+    `${pass}: "example-${pass}-1"`, "key = value", `label.${pass} = "Your ${pass} please"`, `https://user:${pass}@example.com/`
   ]) assert.deepEqual(findSecrets(harmless), [], harmless);
+});
+
+test("passwords in settings, XML, connection strings and headers are hints too", () => {
+  const value = glue("h7Kq", "2vLx9");
+  const pass = glue("pass", "word");
+  const kinds = (text, file) => findSecrets(text, file).map(f => `${f.kind} ${f.line}`);
+  assert.deepEqual(kinds(`db:\n  user: admin\n  ${pass}: ${value}\n`, "app.yml"), [`value named "${pass}" 3`]);
+  assert.deepEqual(kinds(`mail.${pass}=${value} # note\n`, "app.properties"), [`value named "mail.${pass}" 1`]);
+  assert.deepEqual(kinds(`<s><${pass}>${value}</${pass}></s>`, "s.xml"), [`value named "${pass}" 1`]);
+  assert.deepEqual(kinds(`c = "Server=x;User Id=sa;Pwd=${value};"`, "conn.cs"), ['value named "Pwd" 1']);
+  assert.deepEqual(kinds(`curl -H "Authorization: Bearer ${run(24)}"`, "call.sh"), ['value named "Authorization" 1']);
+  for (const [text, file] of [
+    [`${pass}: $\{DB_PASS}`, "a.yml"], [`${pass}: "{{ vault }}"`, "a.yml"], [`${pass}: !vault |`, "a.yml"], [`${pass}: true`, "a.yml"],
+    [`token: ${value}`, "notes.md"], [`${pass} = hash(input)`, "a.py"], [`<${pass}>$\{x}</${pass}>`, "a.xml"]
+  ]) assert.deepEqual(kinds(text, file), [], text);
 });
 
 test("lock files do not raise hints, but a real token inside one still counts", () => {
@@ -234,6 +311,8 @@ test("work, private, hidden and machine addresses of commits are told apart", ()
   r.commit("bot", as("dependabot[bot]", mail("support", "dependabot.example")));
   const people = check(r.dir).people.map(p => [p.mail, p.work, p.commits.length]);
   assert.deepEqual(people.sort(), [[mail("a***", "big-company.com"), true, 1], [mail("a***", "gmail.com"), false, 1]]);
+  r.commit(`together\n\nCo-authored-by: Bob <${mail("bob", "other-company.com")}>`);
+  assert.ok(check(r.dir).people.some(p => p.mail === mail("b***", "other-company.com") && p.work), "a co-author is a person too");
 });
 
 test("the last real work ignores bots", () => {
@@ -257,7 +336,9 @@ test("licence, README and stack are read from the files", () => {
   assert.equal(readmeState(...from({ "README.md": "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\n" })), "README has merge conflict marks");
   assert.equal(readmeState(...from({ "README.md": "# Tool\n" + "It does something useful. ".repeat(5) })), "README written");
   assert.equal(stackOf(...from({ "a/package.json": '{"dependencies":{"vue":"^2.6.10"}}', "b/package.json": '{"dependencies":{"@angular/core":"~11.2.1"}}' })), "Vue 2, Angular 11");
-  assert.equal(stackOf(...from({ "README.md": "" })), "no code");
+  assert.equal(stackOf(...from({ "README.md": "" })), "text only");
+  assert.equal(stackOf(...from({ Makefile: "" })), "no code");
+  assert.equal(stackOf(...from({ "backup.sh": "", "x.py": "", "dist/a.js": "" })), "Python, shell scripts");
   assert.equal(stackOf(...from({ "setup.py": "" })), "Python");
 });
 
@@ -274,12 +355,13 @@ test("conflict marks, build output, copied libraries and a missing ignore file s
 });
 
 test("hints: a found key comes first, empty is delete, old is archive, fresh is keep", () => {
-  const base = { secrets: [], what: "Vue 2", files: 20, readme: "README written", commits: { people: 30 }, lastWork: "2026-01-01" };
+  const base = { secrets: [], what: "Vue 2", files: 20, written: 9000, readme: "README written", commits: { people: 30 }, lastWork: "2026-01-01" };
   const now = new Date("2026-12-25");
   assert.equal(hintFor(base, now), "keep");
   assert.match(hintFor({ ...base, secrets: [{ sure: true }] }, now), /replace the key first/);
   assert.equal(hintFor({ ...base, secrets: [{ sure: false }] }, now), "keep");
-  assert.match(hintFor({ ...base, files: 1 }, now), /^delete/);
+  assert.match(hintFor({ ...base, written: 40 }, now), /^delete/);
+  assert.equal(hintFor({ ...base, files: 1, what: "no code" }, now), "keep", "one long file is not nothing");
   assert.match(hintFor({ ...base, lastWork: "2019-10-31" }, now), /^archive/);
   assert.match(hintFor({ ...base, lastWork: "2019-10-31", readme: "no README", commits: { people: 3 } }, now), /abandoned/);
 });
@@ -298,6 +380,24 @@ test("known holes come from npm, and a failed request never looks like a clean r
   r.commit("npm");
   const row = rowFor(check(r.dir));
   assert.equal(row[HEAD.indexOf("Known holes")], "not checked; no lock file");
+});
+
+test("an old webpack project gets a second try with the OpenSSL switch, others do not", () => {
+  const r = makeRepo();
+  for (const f of ["old", "broken", "other"]) r.write(`${f}/package.json`, '{"scripts":{"build":"x"}}');
+  r.commit("three");
+  let tries = 0;
+  const fakeRun = (cmd, args, { cwd, env }) => {
+    if (args[0] !== "run") return { status: 0 };
+    tries++;
+    const folder = path.basename(cwd);
+    if (folder === "other") return { status: 1, stdout: "", stderr: "Module not found" };
+    if (env.NODE_OPTIONS !== "--openssl-legacy-provider") return { status: 1, stdout: "", stderr: "code: 'ERR_OSSL_EVP_UNSUPPORTED'" };
+    return { status: folder === "old" ? 0 : 1, stdout: "", stderr: "" };
+  };
+  const results = tryBuilds(r.dir, ["old", "broken", "other"].map(dir => ({ dir, lock: false })), f => r.git(["show", `HEAD:${f}`]), fakeRun);
+  assert.deepEqual(results.map(b => b.result), ["builds only with the old OpenSSL switch", "build fails", "build fails"]);
+  assert.equal(tries, 5);
 });
 
 test("builds run in a throwaway copy and report each folder", () => {
@@ -366,6 +466,12 @@ test("exit codes: 0 fine, 1 key found with --strict, 2 wrong use, 3 a repo could
   assert.equal(main(["--wrong"], quiet), 2);
   assert.equal(main(["--help"], quiet), 0);
   assert.equal(main([path.join(root, "missing"), "--no-audit"], quiet), 3);
+});
+
+test("the program also runs when it is started through a link", () => {
+  const link = path.join(root, "tools-link");
+  symlinkSync(path.dirname(fileURLToPath(import.meta.url)), link);
+  assert.match(execFileSync(process.execPath, [path.join(link, "repo-check.mjs"), "--help"], { encoding: "utf8" }), /^Usage:/);
 });
 
 test("the table keeps its width and markdown keeps its columns", () => {
