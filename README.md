@@ -89,7 +89,9 @@ node tools/repo-check.mjs --help
 
 It finds known key formats and values with telling names. It cannot judge names
 of people, picture rights or who owns the text, so read those by eye. It reads
-git history only, not issues, wikis, releases or build logs.
+the git history it is given: not issues, wikis, releases or build logs, and not
+commits that were removed by a force push, which GitHub may still hold. Packed
+files and PDFs are listed as not looked into.
 
 ## Rights
 

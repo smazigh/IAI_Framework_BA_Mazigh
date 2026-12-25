@@ -198,6 +198,7 @@ test("a folder inside a repository stands for the whole repository", () => {
   r.write("top.txt", fake.aws);
   r.write("inner/x.txt", "x");
   r.commit("both");
+  assert.equal(check(path.join(r.dir, ".git")).secrets.length, 1);
   const result = check(path.join(r.dir, "inner"));
   assert.equal(result.name, path.basename(r.dir));
   assert.equal(result.secrets.length, 1);
@@ -249,6 +250,37 @@ test("named values are a hint, placeholders and program code are not", () => {
     'token = "process.env.TOKEN"', `${key}: "xxxxxxxxxxxx"`, 'const token = getToken("session")', 'tokenUrl: "https://example.com/token"',
     `${pass}: "example-${pass}-1"`, "key = value", `label.${pass} = "Your ${pass} please"`, `https://user:${pass}@example.com/`
   ]) assert.deepEqual(findSecrets(harmless), [], harmless);
+});
+
+test("every key on a line is reported, and one value is not reported by two rules", () => {
+  const value = glue("k9", "Lm2vQ8x");
+  const one = JSON.stringify({ a: fake.aws, b: fake.github, [glue("pass", "word")]: value });
+  assert.deepEqual(findSecrets(one).map(f => f.sure), [true, true, false]);
+  assert.deepEqual(findSecrets(`${glue("api", "_key")} = "${fake.google}"`).map(f => f.kind), ["Google API key"]);
+});
+
+test("a password may start with a symbol, a selector or path is not one", () => {
+  const pass = glue("pass", "word");
+  assert.equal(findSecrets(`${pass} = "${glue("!Pa", "ss-9x7Q")}"`).length, 1);
+  assert.equal(findSecrets(`${pass} = "${glue("$ec", "ret-9x7Q!")}"`).length, 1);
+  for (const text of [`${pass} = "#${pass}-field"`, `${pass} = "$DB_PASS1"`, `token = "/api/v1/token"`, `token = "../token.js"`, `${pass} = "{0}-{1}-{2}"`])
+    assert.deepEqual(findSecrets(text), [], text);
+});
+
+test("UTF-16 files are read, key stores are named, packed files are called unread", () => {
+  const r = makeRepo();
+  const wide = Buffer.from(`key ${fake.aws}\r\nserver ${glue("10.", "1.2.3")}\r\n`, "utf16le");
+  r.write("little.txt", Buffer.concat([Buffer.from([0xff, 0xfe]), wide]));
+  r.write("big.txt", Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(`k ${fake.npm} `, "utf16le").swap16()]));
+  r.write("release.p12", Buffer.from([0x30, 0x82, 0, 1]));
+  r.write("backup.zip", Buffer.from("PK\x03\x04...", "latin1"));
+  r.write("report", Buffer.from("%PDF-1.7", "latin1"));
+  r.commit("files");
+  const result = check(r.dir);
+  assert.deepEqual(result.secrets.map(s => `${s.file}: ${s.kind}`).sort(), ["big.txt: npm token", "little.txt: AWS access key", "release.p12: key store, going by its name"]);
+  assert.deepEqual(result.personal.map(p => p.kind), ["private network address"]);
+  assert.deepEqual(result.packed.sort(), ["backup.zip", "report"]);
+  assert.match(rowFor(result).join("|"), /2 packed files not looked into/);
 });
 
 test("passwords in settings, XML, connection strings and headers are hints too", () => {

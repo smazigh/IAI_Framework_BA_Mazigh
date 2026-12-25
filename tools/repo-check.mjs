@@ -38,7 +38,7 @@ const ask = (repo, ...args) => {
 export function repoRoot(folder) {
   const bare = ask(folder, "rev-parse", "--is-bare-repository");
   if (bare === null) return null;
-  return bare === "true" ? ask(folder, "rev-parse", "--absolute-git-dir") : ask(folder, "rev-parse", "--show-toplevel");
+  return (bare === "true" ? null : ask(folder, "rev-parse", "--show-toplevel")) ?? ask(folder, "rev-parse", "--absolute-git-dir");
 }
 
 /** Every file version ever committed on any ref: blob id -> first commit and all its paths. */
@@ -157,6 +157,9 @@ const LOCKFILE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|
 const LICENCE_FILE = /(?:^|\/)(?:licen[cs]e|copying|notice)(?:[.-][a-z0-9.-]+)?$/i;
 const MINIFIED = /\.min\.(?:js|css|mjs)$|\.map$/;
 const PICTURE = /\.(?:png|jpe?g|gif|webp|avif|bmp|tiff?|heic|svg|ico|mp4|mov|mp3|wav|ttf|otf|woff2?)$/i;
+const PACKED = /\.(?:zip|docx|xlsx|pptx|od[tsp]|jar|war|apk|aab|ipa|pdf|t?gz|7z|rar|bz2|xz|zst|dmg|iso)$/i;
+const PACKED_START = /^(?:PK\x03\x04|%PDF|\x1f\x8b|7z\xbc\xaf|Rar!)/;
+const KEY_FILE = /(?:^|\/)(?:id_(?:rsa|dsa|ecdsa|ed25519)|[^/]+\.(?:p12|pfx|jks|keystore|kdbx|ppk|ovpn|mobileprovision))$/i;
 const BUILD_OUTPUT = /(?:^|\/)(?:node_modules|bower_components|dist|build|out|\.next|\.nuxt|target|coverage|__pycache__|\.cache)\//;
 
 export function maskMail(local, domain) {
@@ -178,7 +181,9 @@ export function ibanIsValid(raw) {
   return rest === 1;
 }
 
-const looksLikeCode = v => /[()\s;]|^\W|^(?:this|self|process|window|document|req|res|config|env|os)\.|^https?:\/\//.test(v);
+// Calls, sentences, variables, selectors, paths and addresses stand next to such names all the time.
+const looksLikeCode = v =>
+  /[()\s;]|^[<{[%]|^\$\{?\w+\}?$|^[#.@][A-Za-z][\w-]*$|^\.{0,2}\/|^(?:this|self|process|window|document|req|res|config|env|os)\.|^https?:\/\//.test(v);
 
 // Tells whether two findings are the same value without keeping the value. The
 // key is new for every run, so a mark is worth nothing outside of it.
@@ -222,27 +227,30 @@ function lineFinder(text) {
 /** Finds credentials in a text. Returns kinds and line numbers, never the value. */
 export function findSecrets(text, file = "") {
   const found = [];
+  const taken = [];
   const lineOf = lineFinder(text);
-  const add = (kind, index, sure, value) => {
-    const line = lineOf(index);
-    if (!found.some(f => f.line === line && (f.sure || f.kind === kind))) found.push({ kind, line, sure, mark: markOf(value) });
+  // One stretch of text is one finding, even when several rules fit. A line can hold many.
+  const add = (kind, index, length, sure, value) => {
+    if (taken.some(([from, to]) => index < to && from < index + length)) return;
+    taken.push([index, index + length]);
+    found.push({ kind, line: lineOf(index), sure, mark: markOf(value) });
   };
   for (const [kind, rule] of SECRET_RULES)
-    for (const m of text.matchAll(rule)) add(kind, m.index, true, kind === "private key" ? text.slice(m.index, m.index + 400) : m[0]);
+    for (const m of text.matchAll(rule)) add(kind, m.index, m[0].length, true, kind === "private key" ? text.slice(m.index, m.index + 400) : m[0]);
   if (LOCKFILE.test(file) || MINIFIED.test(file)) return found;
-  for (const m of text.matchAll(URL_LOGIN)) if (!PLACEHOLDER.test(m[1])) add("password inside a web address", m.index, true, m[0]);
+  for (const m of text.matchAll(URL_LOGIN)) if (!PLACEHOLDER.test(m[1])) add("password inside a web address", m.index, m[0].length, true, m[0]);
   for (const m of text.matchAll(NAMED_VALUE)) {
     const value = m[3];
     if (PLACEHOLDER.test(value) || looksLikeCode(value)) continue;
     if (value.toLowerCase().replace(/[^a-z]/g, "") === m[1].toLowerCase().replace(/[^a-z]/g, "")) continue;
     if (!/\d/.test(value) && entropy(value) < 3.2) continue;
-    add(`value named "${m[1].slice(0, 40)}"`, m.index, false, value);
+    add(`value named "${m[1].slice(0, 40)}"`, m.index, m[0].length, false, value);
   }
   const others = [XML_VALUE, CONNECTION, AUTH_HEADER];
   if (SETTING_FILE.test(file)) others.push(SETTING_VALUE);
   if (!/\.(?:md|txt|rst|html?)$/i.test(file)) others.push(ENV_VALUE);
   for (const rule of others)
-    for (const m of text.matchAll(rule)) if (!PLACEHOLDER.test(m[2]) && !looksLikeCode(m[2])) add(`value named "${m[1].slice(0, 40)}"`, m.index, false, m[2]);
+    for (const m of text.matchAll(rule)) if (!PLACEHOLDER.test(m[2]) && !looksLikeCode(m[2])) add(`value named "${m[1].slice(0, 40)}"`, m.index, m[0].length, false, m[2]);
   return found;
 }
 
@@ -307,6 +315,13 @@ function readTiff(t, info) {
 // ------------------------------------------------------------ one repository
 
 const isText = buf => !buf.subarray(0, 8000).includes(0);
+
+/** The text of a file, also when Windows wrote it as UTF-16. Null for binary files. */
+export function textOf(buf) {
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return buf.subarray(2).toString("utf16le");
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) return Buffer.from(buf.subarray(2, buf.length - (buf.length % 2))).swap16().toString("utf16le");
+  return isText(buf) ? buf.toString("utf8") : null;
+}
 const short = id => id.slice(0, 7);
 
 export function licenceOf(files, read) {
@@ -450,6 +465,7 @@ export function checkRepo(folder, { name, audit = true, build = false, now = new
   const secrets = [];
   const personal = [];
   const pictures = [];
+  const packed = new Set();
   const blobs = historyBlobs(repo);
   const notRead = readBlobs(repo, blobs.values(), (blob, buf) => {
     const file = [...blob.paths][0];
@@ -458,10 +474,14 @@ export function checkRepo(folder, { name, audit = true, build = false, now = new
       pictures.push({ ...place, ...pictureMetadata(buf) });
       return;
     }
-    const text = buf.toString(isText(buf) ? "utf8" : "latin1");
+    const words = textOf(buf);
+    const text = words ?? buf.toString("latin1"); // keys can be read in programs too
+    if (PACKED.test(file) || PACKED_START.test(buf.toString("latin1", 0, 4))) packed.add(file);
     for (const f of namesToday.get(blob.id) || []) cache.set(f, text);
-    for (const f of findSecrets(text, file)) secrets.push({ ...place, ...f });
-    if (isText(buf)) for (const f of findPersonal(text, file)) personal.push({ ...place, ...f });
+    const keys = findSecrets(text, file);
+    if (KEY_FILE.test(file) && !keys.length) keys.push({ kind: "key store, going by its name", line: 1, sure: false, mark: blob.id });
+    for (const f of keys) secrets.push({ ...place, ...f });
+    if (words !== null) for (const f of findPersonal(words, file)) personal.push({ ...place, ...f });
   });
 
   // Pull requests of other people are searched for keys, but they say nothing about the owner's work.
@@ -520,7 +540,8 @@ export function checkRepo(folder, { name, audit = true, build = false, now = new
     lastWork: lastWork && lastWork.slice(0, 10),
     versions: blobs.size,
     cutOff: ask(repo, "rev-parse", "--is-shallow-repository") === "true",
-    notRead: notRead.map(b => [...b.paths][0]),
+    notRead: [...new Set(notRead.map(b => [...b.paths][0]))],
+    packed: [...packed],
     secrets: merge(secrets),
     personal: merge(personal),
     people: [...people.values()].map(p => ({ ...p, commits: [...p.commits] })),
@@ -564,7 +585,8 @@ export function rowFor(r) {
   const keys = [
     [sure && plural(sure, "key or password", "keys or passwords"), maybe && `${maybe} to look at`].filter(Boolean).join(", ") || "none found",
     r.cutOff && "but the history is cut off",
-    r.notRead.length && `${plural(r.notRead.length, "file")} too large to read`
+    r.notRead.length && `${plural(r.notRead.length, "file")} too large to read`,
+    r.packed.length && `${plural(r.packed.length, "packed file")} not looked into`
   ].filter(Boolean).join("; ");
   const work = r.people.filter(p => p.work);
   const personal = [
@@ -643,6 +665,7 @@ export function details(results) {
     for (const b of r.builds || []) lines.push(`build ${b.folder}: ${b.result}`);
     for (const h of r.holes) lines.push(`holes ${h.folder}: ${h.counts ? Object.entries(h.counts).map(([k, v]) => `${k} ${v}`).join(", ") : "not checked"}`);
     for (const f of r.notRead) lines.push(`skip  ${f}: larger than ${MAX_BLOB / 1048576} MB, not read`);
+    for (const f of r.packed) lines.push(`skip  ${f}: packed or PDF, look into it by hand`);
     out.push(`${r.name}: ${plural(r.commits.all, "commit")} and ${plural(r.versions, "file version")} read`, ...lines.map(l => "  " + l), "");
   }
   return out.join("\n");
