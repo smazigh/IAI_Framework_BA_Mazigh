@@ -25,7 +25,7 @@
      <div class="col s3 m3 l3">
             <paper-dropdown-menu label="Resource">
                   <paper-listbox slot="dropdown-content" :selected="resourceID">
-                    <paper-item v-for="item in this.$store.getters.getResourceData" v-bind:key="item.resourceID"  v-on:click="adjustResource(item.resourceID)">#{{item.resourceID}}</paper-item>
+                    <paper-item v-for="item in $store.getters.getResourceData" v-bind:key="item.resourceID"  v-on:click="adjustResource(item.resourceID)">#{{item.resourceID}}</paper-item>
                   </paper-listbox>
                 </paper-dropdown-menu>
 </div>

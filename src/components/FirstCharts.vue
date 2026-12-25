@@ -2,7 +2,7 @@
   <div>
     <div v-show="tileSize == 'day'" class="card darken-1">
       <div class="card-content black-text">
-        <span class="card-title align-center">{{ this.title }}</span>
+        <span class="card-title align-center">{{ title }}</span>
         <GChart
           v-bind:class="{ container: isGauge() }"
           v-if="renderComponent"

@@ -23,7 +23,11 @@
           :popover="{ placement: 'bottom', visibility: 'click' }"
           :value="getStartDate()"
         >
-          <a class="btn blue waves-effect waves-light center  ">
+          <a
+            slot-scope="{ inputEvents }"
+            v-on="inputEvents"
+            class="btn blue waves-effect waves-light center  "
+          >
             <i class="material-icons left">date_range</i><span class="hide-on-small-only">
             {{
               structuredDays[currentDataIndex].dayContent.year +
